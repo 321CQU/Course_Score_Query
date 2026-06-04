@@ -19,8 +19,6 @@ clone:
 steps:
 - name: clone
   commands:
-    - git config --global http.proxy http://127.0.0.1:7890
-    - git config --global https.proxy http://127.0.0.1:7890
     - git clone https://github.com/ZhuLegend/321CQU_Course_Score_Query.git
     - cd ./321CQU_Course_Score_Query/
     - git checkout main

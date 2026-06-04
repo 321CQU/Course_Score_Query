@@ -1,0 +1,13 @@
+[project]
+name = "course-score-query"
+version = "0.1.0"
+description = "321CQU course score query microservice"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "aiomysql>=0.1.1",
+    "grpcio==1.57.0",
+    "grpcio-tools>=1.57.0",
+    "prometheus-client>=0.20.0",
+    "protobuf>=4.24.2",
+    "pydantic>=2.0.0",
+]
