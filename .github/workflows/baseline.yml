@@ -1,0 +1,28 @@
+name: Verify production baseline
+"on":
+  push:
+    branches: ["ci/course-score-baseline-1213"]
+    paths: [".github/workflows/baseline.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '540181c9d6645b2e32f8a9f75dfff69f5738db93'
+          persist-credentials: false
+      - name: Build and compare locally on runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "540181c9d6645b2e32f8a9f75dfff69f5738db93"
+          mkdir "$RUNNER_TEMP/context"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/context"
+          cd "$RUNNER_TEMP/context"
+          docker buildx build --platform linux/amd64 --load -t "baseline:540181c9d6645b2e32f8a9f75dfff69f5738db93" .
+          docker run --rm --network none --entrypoint python baseline:540181c9d6645b2e32f8a9f75dfff69f5738db93 -c 'import platform; assert platform.python_version()=="3.11.18"'
+          docker run --rm --network none --entrypoint uv baseline:540181c9d6645b2e32f8a9f75dfff69f5738db93 --version | grep -F 'uv 0.13.15 '
+          docker run --rm --network none --entrypoint python baseline:540181c9d6645b2e32f8a9f75dfff69f5738db93 -c 'import importlib.metadata as m, hashlib; print(hashlib.sha256("\n".join(sorted(d.metadata["Name"].lower()+"=="+d.version for d in m.distributions())).encode()).hexdigest())' | grep -Fx b00df157436d72bc75b4afe6b6258b2bddd50fa0383ad33bdc06cd52d911e9aa
