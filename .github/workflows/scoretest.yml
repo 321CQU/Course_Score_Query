@@ -44,7 +44,7 @@ jobs:
           INSERT INTO Teaching VALUES ('TEST01',1);
           INSERT INTO Teacher VALUES (1,'教学测试');
           CREATE PROCEDURE LayeredCourseDetail(IN course_id VARCHAR(20), IN semester VARCHAR(20))
-          SELECT '教学测试','高等数学',1,98,60,80,10,2,3,2,2,1 WHERE course_id='TEST01' AND semester='2026秋';
+          SELECT '教学测试','高等数学',1,98,60,80,10,2,3,2,2,1 FROM DUAL WHERE course_id='TEST01' AND semester='2026秋';
           SQL
           cat > python_package/_321CQU/config.cfg <<'CFG'
           [ServiceSetting]
