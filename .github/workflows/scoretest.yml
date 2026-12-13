@@ -1,0 +1,79 @@
+name: Isolated score image test
+"on":
+  push:
+    branches: [ci/score-image-test-1213]
+permissions:
+  packages: read
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      IMG: ghcr.io/321cqu/course-score-query@sha256:85ed55fbffcd71a807f7046f3ed7a7ba3c247f3a9dab22c56f40e3ca23f5d204
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: 321CQU/Public_Repository
+          ref: b490f3e473bc3396cef162f10c1abf4af6ec6fb3
+          persist-credentials: false
+      - name: Pull and verify revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull "$IMG"
+          docker logout ghcr.io
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMG")" = "a145bd0df0e05c5b8df8a5242e0032edeff3d36e"
+      - name: Exercise real gRPC methods on synthetic fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create --internal fixture
+          docker run -d --name db --network fixture -e MYSQL_DATABASE=fixture -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_USER=reader -e MYSQL_PASSWORD=fixture mysql:5.7.44 --character-set-server=utf8mb4
+          db() { docker exec -i -e MYSQL_PWD=fixture db mysql --default-character-set=utf8mb4 -h127.0.0.1 -ureader fixture; }
+          for i in {1..60}; do if echo 'SELECT 1' | db 2>/dev/null; then break; fi; sleep 2; done
+          db <<'SQL'
+          CREATE TABLE Course(cid VARCHAR(20),cname VARCHAR(40));
+          INSERT INTO Course VALUES ('TEST01','高等数学');
+          CREATE TABLE Score(cid VARCHAR(20),term VARCHAR(20));
+          INSERT INTO Score VALUES ('TEST01','2026秋');
+          CREATE TABLE Teaching(cid VARCHAR(20),tid INT);
+          CREATE TABLE Teacher(tid INT,tname VARCHAR(40));
+          INSERT INTO Teaching VALUES ('TEST01',1);
+          INSERT INTO Teacher VALUES (1,'教学测试');
+          CREATE PROCEDURE LayeredCourseDetail(IN course_id VARCHAR(20), IN semester VARCHAR(20))
+          SELECT '教学测试','高等数学',1,98,60,80,10,2,3,2,2,1 WHERE course_id='TEST01' AND semester='2026秋';
+          SQL
+          cat > python_package/_321CQU/config.cfg <<'CFG'
+          [ServiceSetting]
+          course_score_query_service_host=localhost
+          course_score_query_service_port=53213
+          [DatabaseConfig]
+          score_host=db
+          score_port=3306
+          score_user=reader
+          score_password=fixture
+          score_target_database=fixture
+          CFG
+          docker run -d --name score --network fixture -v "$PWD/python_package:/_321CQU_package:ro" -e PYTHONPATH=/_321CQU_package "$IMG"
+          trap 'docker logs score' EXIT
+          sleep 3
+          docker exec -i score python - <<'PY'
+          import grpc
+          from micro_services_protobuf.course_score_query import model_pb2 as m,service_pb2_grpc as rpc
+          ch=grpc.insecure_channel("127.0.0.1:53213")
+          grpc.channel_ready_future(ch).result(timeout=15)
+          s=rpc.CourseScoreQueryStub(ch)
+          for kw in [dict(course_name='高等'),dict(teacher_name='教学')]:
+              r=s.FindCourseByName(m.FindCourseByNameRequest(**kw),timeout=10)
+              assert len(r.courses)==1 and r.courses[0].code=='TEST01' and r.courses[0].name=='高等数学'
+          d=s.FetchLayeredScoreDetail(m.FetchLayeredScoreDetailRequest(course_code='TEST01'),timeout=10)
+          t=d.score_details[0].details[0]
+          assert d.course_name=='高等数学' and t.num==10 and t.average==80 and t.term.is_autumn
+          try:s.FindCourseByName(m.FindCourseByNameRequest(),timeout=5)
+          except grpc.RpcError as e:assert e.code()==grpc.StatusCode.INVALID_ARGUMENT
+          else:raise AssertionError('empty search')
+          print('PASS: course, teacher, score detail, empty input')
+          PY
