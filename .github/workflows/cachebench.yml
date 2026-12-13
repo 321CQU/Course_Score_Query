@@ -1,0 +1,56 @@
+name: Benchmark Docker layer cache
+"on":
+  push:
+    branches: [ci/score-cache-1214]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: none
+concurrency:
+  group: cache-probe
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == '321CQU/Course_Score_Query' && github.ref == 'refs/heads/ci/score-cache-1214'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      IMAGE: ghcr.io/321cqu/course-score-query
+      PACKAGE: orgs/321CQU/packages/container/course-score-query
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '${{ github.sha }}'
+          persist-credentials: false
+      - name: Prepare main source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$GITHUB_SHA"
+          echo "REV=$sha" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/context"
+          git archive HEAD -- . ':!.github' | tar -x -C "$RUNNER_TEMP/context"
+      - name: Vary only the disposable source tree
+        run: echo "# cache test ${{ github.run_attempt }}" >> "$RUNNER_TEMP/context/main.py"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build with shared dependency cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ${{ runner.temp }}/context
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: candidate:${{ env.REV }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.REV }}
+          cache-from: type=gha,scope=course-score-query-amd64
+          cache-to: type=gha,scope=course-score-query-amd64,mode=max,ignore-error=true
+      - name: Verify architecture and Python syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker image inspect "candidate:$REV" --format "{{.Architecture}}" | grep -x amd64
+          docker run --rm --network none --entrypoint python "candidate:$REV" -m compileall -q -x "/[.]venv/" /src
+          docker inspect --format '{{json .RootFS.Layers}}' "candidate:$REV"
