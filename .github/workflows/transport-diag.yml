@@ -1,0 +1,131 @@
+name: Score TCR transport diagnostic
+"on":
+  push:
+    branches: [diag/score-tcr-1215]
+permissions: {}
+jobs:
+  probe:
+    if: github.repository == '321CQU/Course_Score_Query' && github.ref == 'refs/heads/diag/score-tcr-1215'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Measure Docker and Registry
+        env:
+          USERID: ${{ secrets.TCR_USERNAME }}
+          PW: ${{ secrets.TCR_PASSWORD }}
+        run: |
+          set -eu
+          export DOCKER_CONFIG="$(mktemp -d)"
+          curl -sS --max-time 12 -o /dev/null -w 'MEASURE preflight %{http_code} dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} first=%{time_starttransfer}\n' https://ccr.ccs.tencentyun.com/v2/ || true
+          python3 -u - <<'PYTHON'
+          import os,subprocess as sp,ssl,http.client as http,urllib.parse as url,base64,hashlib,json,socket,time,threading,re,shutil
+          host='ccr.ccs.tencentyun.com'
+          repo='321cqu/course-score-query'
+          root='/v2/'+repo+'/blobs/'
+          tag=host+'/'+repo+':diag-'+os.environ['GITHUB_RUN_ID']
+          pw=os.environ.pop('PW')
+          user=os.environ.pop('USERID')
+          auth='Basic '+base64.b64encode((user+':'+pw).encode()).decode()
+          clock=time.monotonic
+          def out(*a):print('MEASURE',*a,flush=True)
+          def stats():
+           mem=open('/proc/meminfo').read()
+           return 'availMB='+str(int(re.search(r'MemAvailable:\s+(\d+)',mem)[1])//1024)+' load='+str(round(os.getloadavg()[0],2))
+          start=clock()
+          ips=sorted({i[4][0] for i in socket.getaddrinfo(host,443,socket.AF_INET)})
+          out('DNS',ips,round(clock()-start,4),'cpu',os.cpu_count(),'diskGB',shutil.disk_usage('.').free//10**9,stats())
+          def monitor():
+           while True:
+            time.sleep(10)
+            try:
+             x=sp.check_output(['ss','-tinH','dst',ips[0]+':443'],text=True,timeout=4)
+             tx=sum(int(l.split()[9]) for l in open('/proc/net/dev') if ':' in l and 'lo:' not in l)
+             out('sample',stats(),'host_tx_bytes',tx,'tcp',re.findall(r'(?:rtt|bytes_sent|bytes_acked|bytes_retrans|retrans|cwnd):[0-9./]+',x)[:24])
+            except Exception as e:out('sample',type(e).__name__)
+          threading.Thread(target=monitor,daemon=True).start()
+          ctx=ssl.create_default_context()
+          def request(method,path,token,body=None):
+           t=clock()
+           c=http.HTTPSConnection(host,timeout=18,context=ctx)
+           try:
+            c.connect()
+            tc=clock()
+            h={'Authorization':token}
+            if body is not None:h['Content-Type']='application/octet-stream'
+            c.request(method,path,body=body,headers=h)
+            sent=clock()
+            r=c.getresponse()
+            data=r.read()
+            out(method,r.status,'connect/send/response_s',*[round(x,3) for x in (tc-t,sent-tc,clock()-sent)])
+            return r,data
+           finally:c.close()
+          def loc(r):
+           p=url.urlsplit(url.urljoin('https://'+host+root+'uploads/',r.getheader('Location') or ''))
+           assert p.scheme=='https' and p.netloc==host and p.path.startswith(root+'uploads/') and p.path!=root+'uploads/'
+           return p.path+('?'+p.query if p.query else '')
+          def probe(data):
+           digest='sha256:'+hashlib.sha256(data).hexdigest()
+           r,b=request('GET','/service/token?service=token-service&scope=repository:'+repo+':pull,push',auth)
+           d=json.loads(b)
+           tok='Bearer '+(d.get('token') or d['access_token'])
+           assert request('HEAD',root+digest,tok)[0].status==404
+           r,_=request('POST',root+'uploads/',tok,b'')
+           assert r.status==202
+           path=loc(r)
+           try:
+            c=http.HTTPSConnection(host,timeout=20,context=ctx)
+            c.connect()
+            c.putrequest('PATCH',path)
+            for k,v in [('Authorization',tok),('Content-Type','application/octet-stream'),('Content-Length',str(len(data))),('Content-Range','0-'+str(len(data)-1))]:c.putheader(k,v)
+            c.endheaders()
+            t=clock()
+            done=0
+            try:
+             while done<len(data):
+              c.sock.settimeout(max(.01,min(20,75-(clock()-t))))
+              if clock()-t>75:raise TimeoutError
+              chunk=data[done:done+65536]
+              c.send(chunk)
+              done+=len(chunk)
+             sent=clock()
+             c.sock.settimeout(20)
+             r=c.getresponse()
+             r.read()
+             out('PATCH',r.status,'send_s',round(sent-t,3),'response_s',round(clock()-sent,3))
+             assert r.status==202
+             path=loc(r)
+            finally:
+             out('PATCH socket_written',done,'elapsed_s',round(clock()-t,3))
+             c.close()
+            r,_=request('PUT',path+('&' if '?' in path else '?')+'digest='+digest,tok,b'')
+            assert r.status==201
+            path=None
+            assert request('HEAD',root+digest,tok)[0].status==200
+           finally:
+            if path:
+             try:request('DELETE',path,tok)
+             except Exception:pass
+          def docker(args,timeout=45,stdin=None):
+           t=clock()
+           p=sp.run(['docker']+args,input=stdin,capture_output=True,timeout=timeout)
+           out('docker',args[0],p.returncode,round(clock()-t,2),re.findall(rb'(?:Pushed|Retrying|already exists|timeout|denied|reset by peer|unauthorized|EOF)',p.stdout+p.stderr)[-8:])
+           assert p.returncode==0
+          try:
+           docker(['login',host,'-u',user,'--password-stdin'],stdin=pw.encode())
+           os.mkdir('fixture')
+           open('fixture/Dockerfile','w').write('FROM scratch\nCOPY data /data\n')
+           for n in [100000,1000000,5000000,10000000,50000000]:
+            out('size',n)
+            data=os.urandom(n)
+            open('fixture/data','wb').write(data)
+            for mode in ['docker','registry']:
+             t=clock()
+             try:
+              if mode=='docker':
+               docker(['build','-t',tag,'fixture'])
+               docker(['push',tag],100)
+              else:probe(data)
+              out(mode,'OK',n,round(clock()-t,2))
+             except Exception as e:out(mode,'FAIL',n,type(e).__name__,round(clock()-t,2))
+          finally:docker(['logout',host])
+          PYTHON
