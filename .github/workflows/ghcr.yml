@@ -100,7 +100,7 @@ jobs:
           gh api "$PACKAGE" | jq -e '.visibility=="private"' | grep -x true
           echo "Verified private $tag $hash" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "GHCR_DIGEST=$hash" >> "$GITHUB_ENV"
-      - name: Mirror verified image to Guangzhou TCR
+      - name: Mirror verified image to Hong Kong TCR
         shell: bash
         env:
           TCR_USER: ${{ secrets.TCR_USERNAME }}
@@ -108,7 +108,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          registry=ccr.ccs.tencentyun.com
+          registry=hkccr.ccs.tencentyun.com
           repo="$registry/321cqu/course-score-query"
           printf '%s' "$TCR_PASSWORD" | docker login "$registry" -u "$TCR_USER" --password-stdin
           unset TCR_PASSWORD
