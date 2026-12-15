@@ -1,0 +1,36 @@
+name: Seed private regional pull test
+"on":
+  push:
+    branches: [diag/regional-pull-1215]
+permissions: {}
+jobs:
+  seed:
+    if: github.repository == '321CQU/Course_Score_Query' && github.ref == 'refs/heads/diag/regional-pull-1215'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Push identical inert layers to personal TCR
+        env:
+          USERID: ${{ secrets.TCR_USERNAME }}
+          PW: ${{ secrets.TCR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          for h in hkccr.ccs.tencentyun.com sgccr.ccs.tencentyun.com; do
+            printf '%s' "$PW" | docker login "$h" -u "$USERID" --password-stdin
+          done
+          unset PW USERID
+          mkdir fixture
+          printf 'FROM scratch\nCOPY data /sample\n' > fixture/Dockerfile
+          for n in 5 50; do
+            head -c "$((n*1000000))" /dev/urandom > fixture/data
+            docker build -t probe:test fixture
+            pids=()
+            for h in hkccr.ccs.tencentyun.com sgccr.ccs.tencentyun.com; do
+              tag="$h/321cqu/course-score-query:pulltest-$GITHUB_RUN_ID-$n"
+              docker tag probe:test "$tag"
+              (time timeout 210 docker push "$tag") &
+              pids+=($!)
+            done
+            for pid in "${pids[@]}"; do wait "$pid" || exit 1; done
+          done
